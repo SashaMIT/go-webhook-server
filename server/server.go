@@ -52,6 +52,11 @@ func NewServer(config *Config) *Server {
 
 // Start ...
 func (s *Server) Start() error {
+	// Fail closed: without a secret every request would skip HMAC and run
+	// the configured command via bash (body echoed into the pipeline).
+	if strings.TrimSpace(s.secret) == "" {
+		return fmt.Errorf("SECRET (or SECRET_TOKEN / -secret) is required")
+	}
 	fmt.Printf("Listening on port %d\n", s.port)
 	return http.ListenAndServe(fmt.Sprintf("0.0.0.0:%d", s.port), s.r)
 }
@@ -65,15 +70,19 @@ func (s *Server) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.secret != "" {
-		headerSig := r.Header.Get("X-Hub-Signature-256")
-		sig := hmacSig(s.secret, b)
-		expectedSig := fmt.Sprintf("sha256=%x", sig)
-		if headerSig != expectedSig {
-				w.WriteHeader(http.StatusUnauthorized)
-				fmt.Fprintf(w, http.StatusText(http.StatusUnauthorized))
-				return
-		}
+	if strings.TrimSpace(s.secret) == "" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprintf(w, "webhook secret not configured")
+		return
+	}
+
+	headerSig := r.Header.Get("X-Hub-Signature-256")
+	sig := hmacSig(s.secret, b)
+	expectedSig := fmt.Sprintf("sha256=%x", sig)
+	if !hmac.Equal([]byte(headerSig), []byte(expectedSig)) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintf(w, http.StatusText(http.StatusUnauthorized))
+		return
 	}
 
 	cmd := fmt.Sprintf("echo %q | %s", string(b), s.command)
